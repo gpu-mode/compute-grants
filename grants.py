@@ -184,9 +184,20 @@ def show_setup(grant, config):
     print(f"Grant {grant['name']}: {grant['email']}, ${grant['monthly_usd']}/month, expires {grant['until']} 00:00 Pacific.")
     print(f"In the Modal dashboard, select workspace {config['workspace']} → Workspace Management → Environments.")
     print(f"Set {grant['environment']}'s monthly compute budget to ${grant['monthly_usd']}.")
+    print("Before inviting anyone, enable and verify manager-only environment creation for this workspace. "
+          "If the setting is unavailable, have Modal enable and confirm it.")
     print("Verify every environment (including main) is restricted, with default role No Access.")
     print(f"Invite {grant['email']} as a Member, wait for acceptance, then run:")
-    print(f"  gpu-grants activate {grant['name']} --username THEIR_MODAL_USERNAME --setup-confirmed")
+    print(f"  gpu-grants activate {grant['name']} --username THEIR_MODAL_USERNAME "
+          "--setup-confirmed --manager-only-creation-confirmed")
+
+
+def creation_policy_action(workspace):
+    return dict(surface="modal_dashboard_or_support", action="verify_manager_only_environment_creation",
+                workspace=workspace,
+                instruction="Before inviting recipients, enable and verify manager-only environment creation. "
+                            "Members can otherwise create environments outside their grant budget. If no control is "
+                            "available, have Modal enable and confirm it. Existing environment roles do not prove this policy.")
 
 
 def next_actions(grant, config):
@@ -203,7 +214,8 @@ def next_actions(grant, config):
                      instruction="Review retained billable resources; arrange backup/cleanup before marking reviewed."),
                 dict(surface="cli", action="close_after_review", argv=["close", name, "--storage-reviewed"])]
     if status in {"setup", "activating"}:
-        return [dict(surface="modal_dashboard", action="verify_restricted_environments", workspace=workspace,
+        return [creation_policy_action(workspace),
+                dict(surface="modal_dashboard", action="verify_restricted_environments", workspace=workspace,
                      instruction="Every environment, including main, must be restricted with default role No Access. "
                                  f"Verify {environment} exists; create it with these settings if creation failed."),
                 dict(surface="modal_dashboard", action="set_and_verify_monthly_compute_budget", workspace=workspace,
@@ -213,8 +225,10 @@ def next_actions(grant, config):
                      instruction="Invite only if needed; wait for acceptance and resolve their exact Modal username. "
                                  "Do not assign Owner/Manager or groups granting other access."),
                 dict(surface="cli", action="activate_after_ui_verification",
-                     argv=["activate", name, "--username", grant["username"] or "THEIR_MODAL_USERNAME", "--setup-confirmed"])]
-    return [dict(surface="cli", action="check_usage", argv=["usage", name]),
+                     argv=["activate", name, "--username", grant["username"] or "THEIR_MODAL_USERNAME",
+                           "--setup-confirmed", "--manager-only-creation-confirmed"])]
+    policy_actions = [] if grant.get("manager_only_creation_confirmed_at") else [creation_policy_action(workspace)]
+    return policy_actions + [dict(surface="cli", action="check_usage", argv=["usage", name]),
             dict(surface="cli", action="prepare_recipient_message", argv=["message", name]),
             dict(surface="scheduler", action="ensure_expiry_runner", argv=["expire", "--apply"],
                  expires_at=f"{grant['until']}T00:00:00 America/Los_Angeles",
@@ -254,6 +268,10 @@ def activate(args, register, modal):
     if not args.setup_confirmed:
         show_setup(grant, register.data)
         raise GrantError("Finish dashboard setup, then pass --setup-confirmed (budget, restrictions, and Member invitation).")
+    if not args.manager_only_creation_confirmed:
+        raise GrantError("Verify manager-only environment creation is enabled for this workspace before granting access, "
+                         "then pass --manager-only-creation-confirmed. If no setting is available, have Modal enable "
+                         "and confirm it. This flag records verification; it does not change Modal settings.")
     if grant["username"] and grant["username"] != args.username:
         raise GrantError("An activation was already attempted for another username; revoke before creating a new grant.")
     members = modal.call("workspace", "members", "list", as_json=True)
@@ -272,7 +290,7 @@ def activate(args, register, modal):
         if environment["name"] == grant["environment"] and role not in {"no-access", "contributor"}:
             raise GrantError("Cannot verify the recipient's role in the grant environment.")
     register.update(grant, username=args.username, member_user_id=matches[0]["user_id"],
-                    status="activating", setup_confirmed_at=timestamp())
+                    status="activating", setup_confirmed_at=timestamp(), manager_only_creation_confirmed_at=timestamp())
     modal.role(grant, "contributor")
     register.update(grant, status="active", activated_at=timestamp())
     print(f"Activated {args.name}. Run gpu-grants message {args.name} for the recipient's instructions.")
@@ -381,6 +399,8 @@ def parser():
     activate_p.add_argument("name")
     activate_p.add_argument("--username", required=True)
     activate_p.add_argument("--setup-confirmed", action="store_true", help="Confirm budget, restricted environments, and accepted Member invite.")
+    activate_p.add_argument("--manager-only-creation-confirmed", action="store_true",
+                            help="Confirm Modal's workspace policy prevents Members from creating environments; does not set the policy.")
     listing = commands.add_parser("list", help="Show locally tracked grants and overdue cleanup.")
     listing.add_argument("--json", action="store_true")
     show = commands.add_parser("show", help="Show a grant and its remaining CLI/dashboard actions.")
@@ -410,7 +430,8 @@ def run(args, register):
         Modal(config)
         register.data = config
         register.save()
-        print(f"Initialized {register.path} for {args.workspace}. Keep every environment restricted with default No Access.")
+        print(f"Initialized {register.path} for {args.workspace}. Before inviting recipients, verify manager-only "
+              "environment creation and keep every environment restricted with default No Access.")
         return
     if not register.data:
         raise GrantError("Run gpu-grants init --profile PROFILE --workspace WORKSPACE first.")
@@ -500,6 +521,8 @@ def execute(argv):
             result["next_actions"] = next_actions(grant, register.data)
         elif result["data"] is None:
             result["data"] = register.data
+        if args and args.command == "init" and result["ok"]:
+            result["next_actions"] = [creation_policy_action(register.data["workspace"])]
     return result
 
 

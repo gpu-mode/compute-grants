@@ -96,7 +96,8 @@ def add(state, name="alice"):
 
 
 def activate(state, name="alice"):
-    return cli(state, "activate", name, "--username", name, "--setup-confirmed")
+    return cli(state, "activate", name, "--username", name,
+               "--setup-confirmed", "--manager-only-creation-confirmed")
 
 
 def edit_grant(state, name, **values):
@@ -113,6 +114,7 @@ def test_create_activate_revoke_close_lifecycle(state, backend, capsys):
             grant = read(state, "alice")
             assert grant["username"] == "alice"
             assert grant["member_user_id"] == "us-alice"
+            assert grant["manager_only_creation_confirmed_at"] == "2026-12-01T12:00:00-08:00"
             assert grant["status"] == ("activating" if args[-1] == "contributor" else "revoking")
 
     backend.observer = assert_write_before_remote
@@ -142,10 +144,23 @@ def test_create_activate_revoke_close_lifecycle(state, backend, capsys):
 def test_activation_requires_setup_confirmation(state, backend, capsys):
     add(state)
     backend.calls.clear()
-    assert cli(state, "activate", "alice", "--username", "alice") == 1
+    assert cli(state, "activate", "alice", "--username", "alice", "--manager-only-creation-confirmed") == 1
     assert "--setup-confirmed" in capsys.readouterr().err
     assert backend.calls == []
     assert read(state, "alice")["status"] == "setup"
+
+
+def test_setup_confirmation_alone_cannot_activate_without_creation_policy_verification(state, backend, capsys):
+    add(state)
+    backend.calls.clear()
+    previous = state.read_bytes()
+    assert cli(state, "activate", "alice", "--username", "alice", "--setup-confirmed") == 1
+    assert "--manager-only-creation-confirmed" in capsys.readouterr().err
+    assert backend.calls == []
+    assert state.read_bytes() == previous
+    assert backend.environments["grant-alice"]["alice"] == "no-access"
+    assert activate(state) == 0
+    assert read(state, "alice")["manager_only_creation_confirmed_at"] == "2026-12-01T12:00:00-08:00"
 
 
 @pytest.mark.parametrize("members", [
@@ -200,8 +215,11 @@ def test_interrupted_activation_is_recoverable_without_changing_recipient(state,
         activate(state)
     assert read(state, "alice")["status"] == "activating"
     assert read(state, "alice")["username"] == "alice"
+    recovery = grants.execute(["--state", str(state), "show", "alice"])
+    assert recovery["next_actions"][0]["action"] == "verify_manager_only_environment_creation"
     assert backend.environments["grant-alice"]["alice"] == "contributor"
-    assert cli(state, "activate", "alice", "--username", "bob", "--setup-confirmed") == 1
+    assert cli(state, "activate", "alice", "--username", "bob",
+               "--setup-confirmed", "--manager-only-creation-confirmed") == 1
     monkeypatch.setattr(backend, "role", real_role)
     assert activate(state) == 0
     assert read(state, "alice")["status"] == "active"
@@ -392,12 +410,18 @@ def test_execute_show_returns_actionable_setup_without_printing_or_backend_acces
     assert result["data"]["status"] == "setup"
     assert result["state_path"] == str(state.resolve())
     actions = {action["action"]: action for action in result["next_actions"]}
+    policy = result["next_actions"][0]
+    assert policy["action"] == "verify_manager_only_environment_creation"
+    assert policy["surface"] == "modal_dashboard_or_support"
+    assert policy["workspace"] == "gpu-grants"
+    assert "Before inviting recipients" in policy["instruction"]
     budget = actions["set_and_verify_monthly_compute_budget"]
     assert budget["surface"] == "modal_dashboard"
     assert (budget["workspace"], budget["environment"], budget["monthly_usd"]) == ("gpu-grants", "grant-alice", "100.00")
     assert actions["invite_and_verify_member"]["email"] == "alice@example.com"
     assert actions["invite_and_verify_member"]["role"] == "Member"
-    assert actions["activate_after_ui_verification"]["argv"][-1] == "--setup-confirmed"
+    assert "--setup-confirmed" in actions["activate_after_ui_verification"]["argv"]
+    assert "--manager-only-creation-confirmed" in actions["activate_after_ui_verification"]["argv"]
     assert backend.calls == []
     assert capsys.readouterr() == ("", "")
     json.dumps(result)
@@ -455,10 +479,42 @@ def test_cli_json_envelope_for_global_and_show_flags(state, arguments, capsys):
 ])
 def test_show_next_actions_follow_lifecycle_and_expiry(state, status, until, expected):
     add(state)
-    edit_grant(state, "alice", status=status, until=until)
+    edit_grant(state, "alice", status=status, until=until,
+               manager_only_creation_confirmed_at="2026-12-01T12:00:00-08:00")
     result = grants.execute(["--state", str(state), "show", "alice"])
     assert result["ok"] is True
     assert {action["action"] for action in result["next_actions"]} == expected
+
+
+def test_legacy_active_grant_requests_creation_policy_verification_without_revoking(state, backend):
+    add(state)
+    edit_grant(state, "alice", status="active", username="alice")
+    backend.environments["grant-alice"]["alice"] = "contributor"
+    backend.calls.clear()
+    previous = state.read_bytes()
+    result = grants.execute(["--state", str(state), "show", "alice"])
+    assert result["ok"] is True
+    assert result["data"]["status"] == "active"
+    assert result["next_actions"][0]["action"] == "verify_manager_only_environment_creation"
+    assert result["next_actions"][0]["surface"] == "modal_dashboard_or_support"
+    assert {action["action"] for action in result["next_actions"][1:]} == {
+        "check_usage", "prepare_recipient_message", "ensure_expiry_runner",
+    }
+    assert backend.calls == []
+    assert backend.environments["grant-alice"]["alice"] == "contributor"
+    assert state.read_bytes() == previous
+
+
+def test_init_instructs_creation_policy_verification_before_recipient_onboarding(tmp_path, backend):
+    result = grants.execute(["--state", str(tmp_path / "grants.json"), "init",
+                             "--profile", "grants", "--workspace", "gpu-grants"])
+    assert result["ok"] is True
+    assert len(result["next_actions"]) == 1
+    action = result["next_actions"][0]
+    assert action["action"] == "verify_manager_only_environment_creation"
+    assert action["surface"] == "modal_dashboard_or_support"
+    assert action["workspace"] == "gpu-grants"
+    assert "Before inviting recipients" in action["instruction"]
 
 
 @pytest.mark.parametrize("invalid", [{"version": 1}, {"version": 1, "grants": []}, ["bad-register"]])
