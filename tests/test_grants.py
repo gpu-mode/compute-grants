@@ -8,9 +8,11 @@ import stat
 import pytest
 
 import grants
+from grants import core
+from grants.providers import modal as modal_provider
 
 
-class FakeModal(grants.Modal):
+class FakeModal(modal_provider.Modal):
     """Keep Modal's role verification and cleanup logic, replacing only transport."""
 
     def __init__(self):
@@ -63,15 +65,15 @@ def offline(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("Tests must never invoke subprocesses or a real Modal account")
 
-    monkeypatch.setattr(grants.subprocess, "run", forbidden)
-    monkeypatch.setattr(grants.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(grants, "now", lambda: datetime(2026, 12, 1, 12, tzinfo=grants.PACIFIC))
+    monkeypatch.setattr(modal_provider.subprocess, "run", forbidden)
+    monkeypatch.setattr(modal_provider.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(core, "now", lambda: datetime(2026, 12, 1, 12, tzinfo=core.PACIFIC))
 
 
 @pytest.fixture
 def backend(monkeypatch):
     fake = FakeModal()
-    monkeypatch.setattr(grants, "Modal", lambda config: fake)
+    monkeypatch.setattr(modal_provider, "Modal", lambda config: fake)
     return fake
 
 
@@ -301,8 +303,8 @@ def test_verified_missing_environment_needs_no_remote_cleanup(state, backend):
     ("2026-08-01T07:00:00+00:00", "2026-08-01", True),
 ])
 def test_expiry_is_exclusive_at_pacific_midnight(monkeypatch, instant, until, is_expired):
-    monkeypatch.setattr(grants, "now", lambda: datetime.fromisoformat(instant).astimezone(grants.PACIFIC))
-    assert grants.expired({"until": until}) is is_expired
+    monkeypatch.setattr(core, "now", lambda: datetime.fromisoformat(instant).astimezone(core.PACIFIC))
+    assert core.expired({"until": until}) is is_expired
 
 
 def test_expired_grant_cannot_activate_or_receive_instructions(state, backend):
@@ -339,7 +341,7 @@ def test_expiry_dry_run_never_initializes_backend_or_changes_register(state, mon
     def forbidden(config):
         pytest.fail("Dry-run must not initialize the backend")
 
-    monkeypatch.setattr(grants, "Modal", forbidden)
+    monkeypatch.setattr(modal_provider, "Modal", forbidden)
     assert cli(state, "expire") == 0
     assert "Would revoke alice" in capsys.readouterr().out
     assert state.read_bytes() == previous
@@ -368,7 +370,7 @@ def test_register_cannot_be_rebound_even_with_no_grants(state, monkeypatch):
     def forbidden(config):
         pytest.fail("Rebinding must fail before any backend access")
 
-    monkeypatch.setattr(grants, "Modal", forbidden)
+    monkeypatch.setattr(modal_provider, "Modal", forbidden)
     assert cli(state, "init", "--profile", "other", "--workspace", "other") == 1
     assert state.read_bytes() == previous
 
@@ -381,15 +383,15 @@ def test_atomic_save_failure_preserves_prior_register_and_removes_tempfile(state
         assert state.read_bytes() == previous
         raise OSError("disk unavailable")
 
-    monkeypatch.setattr(grants.os, "replace", failed_replace)
-    with grants.Register(state).locked() as register:
+    monkeypatch.setattr(core.os, "replace", failed_replace)
+    with core.Register(state).locked() as register:
         register.data["grants"]["new"] = {"status": "setup"}
         with pytest.raises(OSError, match="disk unavailable"):
             register.save()
     assert state.read_bytes() == previous
     assert list(state.parent.glob(".grants-*")) == []
     assert stat.S_IMODE(state.stat().st_mode) == 0o600
-    with grants.Register(state).locked() as register:
+    with core.Register(state).locked() as register:
         assert register.data["grants"] == {}
 
 
@@ -529,7 +531,7 @@ def test_invalid_register_shape_returns_structured_error_without_overwriting(sta
 
 
 def clear_modal_overrides(monkeypatch):
-    for key in grants.os.environ:
+    for key in core.os.environ:
         if key.startswith(("MODAL_TOKEN_", "MODAL_OAUTH_")) or key in {"MODAL_ACCESS_TOKEN", "MODAL_SERVER_URL"}:
             monkeypatch.delenv(key)
 
@@ -538,7 +540,7 @@ def test_real_modal_rejects_credentials_override_before_starting_subprocess(monk
     # The autouse subprocess prohibition remains active for this test.
     monkeypatch.setenv("MODAL_TOKEN_ID", "test-override-never-used")
     with pytest.raises(grants.GrantError, match="MODAL_TOKEN_ID"):
-        grants.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
+        modal_provider.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
 
 
 def test_real_modal_rejects_profile_bound_to_wrong_workspace(monkeypatch):
@@ -547,15 +549,15 @@ def test_real_modal_rejects_profile_bound_to_wrong_workspace(monkeypatch):
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        return grants.subprocess.CompletedProcess(
+        return modal_provider.subprocess.CompletedProcess(
             command, 0,
             stdout=json.dumps([{"name": "grants-profile", "workspace": "production-runners"}]),
             stderr="",
         )
 
-    monkeypatch.setattr(grants.subprocess, "run", fake_run)
+    monkeypatch.setattr(modal_provider.subprocess, "run", fake_run)
     with pytest.raises(grants.GrantError, match="does not authenticate to workspace 'gpu-grants'"):
-        grants.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
+        modal_provider.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
     assert len(calls) == 1
     assert calls[0][-3:] == ["profile", "list", "--json"]
 
@@ -572,13 +574,13 @@ def test_real_modal_pins_profile_and_surfaces_invalid_json_and_command_failure(m
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        assert command[:5] == [grants.sys.executable, "-m", "modal", "--profile", "grants-profile"]
-        assert kwargs["stdin"] == grants.subprocess.DEVNULL
+        assert command[:5] == [modal_provider.sys.executable, "-m", "modal", "--profile", "grants-profile"]
+        assert kwargs["stdin"] == modal_provider.subprocess.DEVNULL
         status, stdout, stderr = next(responses)
-        return grants.subprocess.CompletedProcess(command, status, stdout=stdout, stderr=stderr)
+        return modal_provider.subprocess.CompletedProcess(command, status, stdout=stdout, stderr=stderr)
 
-    monkeypatch.setattr(grants.subprocess, "run", fake_run)
-    modal = grants.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
+    monkeypatch.setattr(modal_provider.subprocess, "run", fake_run)
+    modal = modal_provider.Modal({"profile": "grants-profile", "workspace": "gpu-grants"})
     assert modal.call("environment", "list", as_json=True) == [{"name": "main"}]
     with pytest.raises(grants.GrantError, match="invalid JSON; no success was recorded"):
         modal.call("app", "list", as_json=True)
