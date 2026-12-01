@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpu-mode-grants"
+version = "0.1.0"
+description = "A small operator CLI for GPU MODE compute grants on Modal"
+readme = "README.md"
+requires-python = ">=3.11,<3.16"
+dependencies = ["modal==1.7.0"]
+
+[project.urls]
+Repository = "https://github.com/gpu-mode/compute-grants"
+Issues = "https://github.com/gpu-mode/compute-grants/issues"
+
+[project.scripts]
+gpu-grants = "grants:main"
+
+[tool.setuptools]
+py-modules = ["grants"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
