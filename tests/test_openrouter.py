@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime
+import http.client
 import io
 import json
 import os
@@ -289,7 +290,7 @@ def test_secret_file_race_cannot_overwrite_existing_file(tmp_path):
     assert path.read_text() == "other content"
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 422])
+@pytest.mark.parametrize("status", [400, 401, 403, 422, 429])
 def test_rejected_creation_can_be_corrected_and_retried(staged, tmp_path, status):
     provider, _, grant = staged
     original = provider._request
@@ -314,6 +315,49 @@ def test_server_error_is_ambiguous_and_not_retried(staged, tmp_path):
         activate(staged, tmp_path / "second.key")
     assert grant["status"] == "activating"
     assert sum(call[0] == "POST" for call in provider.calls) == 1
+
+
+@pytest.mark.parametrize("failure", [
+    http.client.IncompleteRead(b"partial private response", 100),
+    http.client.BadStatusLine("private malformed response"),
+])
+def test_http_protocol_failure_preserves_creation_recovery_state(staged, tmp_path, monkeypatch, failure):
+    provider, register, grant = staged
+    requests = []
+
+    class BrokenResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            raise failure
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request)
+            persisted = register.snapshots[-1]["grants"]["alice"]
+            assert persisted["status"] == "activating"
+            assert persisted["creation_attempted_at"]
+            return BrokenResponse()
+
+    monkeypatch.setattr(openrouter.urllib.request, "build_opener", lambda *handlers: Opener())
+    provider._request = openrouter.OpenRouterProvider._request.__get__(provider)
+    path = tmp_path / "key"
+    with pytest.raises(core.GrantError, match="may have applied") as exc:
+        activate(staged, path)
+    assert "private" not in str(exc.value)
+    assert grant["status"] == "activating"
+    assert grant["creation_attempted_at"]
+    assert grant["key_name"]
+    assert grant["key_hash"] is None
+    assert not path.exists()
+    assert provider.next_actions(grant)[0]["argv"] == ["revoke", "alice"]
+    with pytest.raises(core.GrantError, match="never retried"):
+        activate(staged, path)
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("expiry", ["2026-12-31T08:00:00.000Z", "2026-12-31T08:00:00+00:00"])

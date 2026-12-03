@@ -2,6 +2,7 @@
 
 from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
+import http.client
 import json
 import os
 from pathlib import Path
@@ -99,7 +100,7 @@ class OpenRouterProvider:
                 result = json.load(response)
         except urllib.error.HTTPError as exc:
             raise _HTTPError(method, exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
             raise GrantError(f"OpenRouter {method} failed or returned invalid JSON. The operation may have applied; "
                              "inspect the grant before retrying.") from None
         if not isinstance(result, dict):
@@ -158,7 +159,7 @@ class OpenRouterProvider:
         try:
             result = self._request("POST", "/keys", payload)
         except _HTTPError as exc:
-            if exc.status in {400, 401, 403, 422}:
+            if exc.status in {400, 401, 403, 422, 429}:
                 for field in ("creation_attempted_at", "key_name", "expires_at"):
                     grant.pop(field, None)
                 register.update(grant, status="setup")

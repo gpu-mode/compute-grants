@@ -129,7 +129,7 @@ For Modal:
 - Grants fund **monthly compute usage**, not a one-time credit transfer or an all-inclusive invoice limit. Environment budgets exclude storage, network egress, and reservations.
 - Budgets are **soft scheduling limits**: Modal checks cached usage when scheduling new containers. Existing workloads may continue, and usage can overshoot the threshold. This tool adds no budget watchdog or guaranteed stop at an exact dollar amount.
 - Keep a workspace usage budget as an additional workspace-wide threshold. A separate workspace spend limit applies to net charges after credits. Shared workspace usage can reach its threshold before an individual grant does.
-- Recipients have Contributor access to their environment, including its apps, logs, secrets, and files. Workspace Members cannot access billing or change budgets. Keep production resources in a separate workspace.
+- Recipients have Contributor access to their environment, including its apps, logs, secrets, and files. Budget changes require Workspace Owner or Manager access. Environment roles do not guarantee billing API privacy: service-user credentials can read billing summaries, and human Member visibility is not verified by this workflow. Keep production resources in a separate workspace.
 - Ending a grant does not cancel the workspace subscription or delete retained resources. Setup confirmation reflects an agent's observation, not a budget API write or continuous configuration audit.
 
 [MIT license](LICENSE). [Modal permissions](https://modal.com/docs/guide/rbac) · [Modal budgets](https://modal.com/docs/guide/budgets) · [OpenRouter management keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys)

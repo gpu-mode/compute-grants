@@ -82,6 +82,8 @@ Key creation is not automatically retried after an ambiguous response. A timeout
 
 The same recovery applies if writing the secret file or verifying the key fails. Do not deliver an unverified key. Preserve the register, finish revocation, close the original grant, and only then add a replacement. Existing secret files are never overwritten.
 
+Explicit creation rejections with HTTP 400, 401, 403, 422, or 429 return the grant to `setup`. Correct the input or credentials, or wait for a rate limit to clear, before retrying activation. The CLI never retries creation automatically. A truncated or malformed HTTP response remains ambiguous and preserves the interrupted creation state for reconciliation.
+
 ## Provider references
 
 - [Management API keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys)
